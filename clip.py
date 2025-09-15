@@ -62,14 +62,16 @@ class ColPaliInference(ColPaliInferenceABS):
 			self.model = ColQwen2.from_pretrained(
 				model_path or model_name,
 				torch_dtype=torch.bfloat16 if cuda else torch.float32,
-				device_map=self.device if cuda else "cpu"
+				device_map=self.device if cuda else "cpu",
+				attn_implementation="eager"
 			).eval()
 			self.processor = ColQwen2Processor.from_pretrained(model_path or model_name)
 		else:
 			self.model = ColPali.from_pretrained(
 				model_path or model_name,
 				torch_dtype=torch.bfloat16 if cuda else torch.float32,
-				device_map=self.device if cuda else "cpu"
+				device_map=self.device if cuda else "cpu",
+				attn_implementation="eager"
 			).eval()
 			self.processor = ColPaliProcessor.from_pretrained(model_path or model_name)
 	
@@ -112,9 +114,12 @@ class ColPaliInference(ColPaliInferenceABS):
 				self.lock.acquire()
 				with torch.no_grad():
 					# Process text queries using ColPali's method
-					batch_queries = self.processor.process_queries(payload.texts).to(self.device)
+					batch_queries = self.processor.process_queries(payload.texts).to(self.model.device)
 					query_embeddings = self.model(**batch_queries)
-					text_vectors = query_embeddings.cpu().tolist()
+					# Convert embeddings properly - return multi-vectors for each input text
+					for embedding in query_embeddings:
+						patches = embedding.detach().cpu().to(dtype=torch.float32).tolist()
+						text_vectors.append(patches)  # Each text gets its own multi-vector patches
 			finally:
 				self.lock.release()
 
@@ -125,9 +130,12 @@ class ColPaliInference(ColPaliInferenceABS):
 				with torch.no_grad():
 					# Parse and process images using ColPali's method
 					image_files = [_parse_image(image) for image in payload.images]
-					batch_images = self.processor.process_images(image_files).to(self.device)
+					batch_images = self.processor.process_images(image_files).to(self.model.device)
 					image_embeddings = self.model(**batch_images)
-					image_vectors = image_embeddings.cpu().tolist()
+					# Convert embeddings properly - return multi-vectors for each input image
+					for embedding in image_embeddings:
+						patches = embedding.detach().cpu().to(dtype=torch.float32).tolist()
+						image_vectors.append(patches)  # Each image gets its own multi-vector patches
 			finally:
 				self.lock.release()
 
