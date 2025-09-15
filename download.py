@@ -3,10 +3,8 @@
 import os
 import sys
 import logging
-from transformers import CLIPProcessor, CLIPModel, SiglipModel, AutoTokenizer, AutoProcessor
-from sentence_transformers import SentenceTransformer
-import open_clip
 import json
+import torch
 
 logging.basicConfig(level=logging.INFO)
 
@@ -14,88 +12,104 @@ def save_trust_remote_code(trust_remote_code: bool):
   if not os.path.exists("./models"):
     os.makedirs("./models")
   with open(f"./models/trust_remote_code", "w") as f:
-    f.write(f"{trust_remote_code}")
+    f.write(f"{'true' if trust_remote_code else 'false'}")
 
-trust_remote_code = os.getenv("TRUST_REMOTE_CODE", False)
+def save_model_name(model_name: str):
+  with open(f"./models/model_name", "w") as f:
+    f.write(model_name)
+
+# Get environment variables
+trust_remote_code = os.getenv("TRUST_REMOTE_CODE", "false").lower() == "true"
 save_trust_remote_code(trust_remote_code)
 
-siglip_model_name = os.getenv('SIGLIP_MODEL_NAME')
-if siglip_model_name is not None and siglip_model_name != "":
-  cache_dir = "./models/siglip" 
-  logging.info(f"Downloading siglip model {siglip_model_name}")
-  model: SiglipModel = SiglipModel.from_pretrained(siglip_model_name)
-  model.save_pretrained(save_directory=cache_dir)
-  AutoProcessor.from_pretrained(siglip_model_name, cache_dir=cache_dir, trust_remote_code=trust_remote_code)
-  with open(f"./models/model_name", "w") as f:
-    f.write(f"{siglip_model_name}")
-  sys.exit(0)
+colpali_model_name = os.getenv('COLPALI_MODEL_NAME')
+if colpali_model_name is None or colpali_model_name == "":
+  # Default to recommended ColQwen2 model
+  colpali_model_name = "vidore/colqwen2-v1.0"
+  logging.info(f"No COLPALI_MODEL_NAME specified, using default: {colpali_model_name}")
 
+logging.info(f"Downloading ColPali model: {colpali_model_name}")
 
-open_clip_model_name = os.getenv('OPEN_CLIP_MODEL_NAME')
-open_clip_pretrained = os.getenv('OPEN_CLIP_PRETRAINED')
-
-if open_clip_model_name is not None and open_clip_model_name != "" and open_clip_pretrained is not None and open_clip_pretrained != "":
-  def check_model_and_pretrained(model_name: str, pretrained: str):
-    if (model_name, pretrained) in open_clip.list_pretrained():
-        return
-    logging.error("Fatal: Available pairs are:")
-    for pair in open_clip.list_pretrained():
-        logging.error(f"Fatal: model: {pair[0]} pretrained: {pair[1]}")
-    logging.error(f"Fatal: Match not found for OPEN_CLIP model {model_name} with pretrained {pretrained} pair")
-    sys.exit(1)
-
-  logging.info(f"Checking if OPEN_CLIP model {open_clip_model_name} and pretrained {open_clip_pretrained} is a valid pair")
-  check_model_and_pretrained(open_clip_model_name, open_clip_pretrained)
-
-  cache_dir = './models/openclip'
-  logging.info(f"Downloading OPEN_CLIP model {open_clip_model_name} with pretrained {open_clip_pretrained} to cache dir {cache_dir}")
-  model, _, preprocess = open_clip.create_model_and_transforms(open_clip_model_name, pretrained=open_clip_pretrained, cache_dir=cache_dir)
-  model_config = open_clip.get_model_config(open_clip_model_name)
-
-  config = {
-    "model_name" : open_clip_model_name,
-    "pretrained" : open_clip_pretrained,
-    "model_config": model_config,
-    "cache_dir" : cache_dir
-  }
-
-  with open(os.path.join(cache_dir, "config.json"), 'w') as f:
-        json.dump(config, f)
-
-  logging.info(f"Successfully downloaded and validated model and pretrained")
-  sys.exit(0)
-
-clip_model_type = os.getenv('CLIP_MODEL_TYPE', 'sentencetransformer')
-
-text_model_name = os.getenv('TEXT_MODEL_NAME')
-if text_model_name is None or text_model_name == "":
-  logging.error("Fatal: TEXT_MODEL_NAME is required")
+try:
+  from colpali_engine.models import ColPali, ColQwen2, ColPaliProcessor, ColQwen2Processor
+except ImportError:
+  logging.error("Fatal: colpali-engine not installed. Run: pip install colpali-engine")
   sys.exit(1)
 
-clip_model_name = os.getenv('CLIP_MODEL_NAME')
-if clip_model_name is None or clip_model_name == "":
-  logging.error("Fatal: CLIP_MODEL_NAME is required")
-  sys.exit(1)
-
-if clip_model_name.startswith('openai/') or clip_model_type.lower() == "openai":
-  if clip_model_name != text_model_name:
-    logging.error(
-      "For OpenAI models the 'CLIP_MODEL_NAME' and 'TEXT_MODEL_NAME' must be the same!"
+# Auto-detect model type and download
+try:
+  if 'colqwen2' in colpali_model_name.lower():
+    logging.info(f"Detected ColQwen2 model: {colpali_model_name}")
+    
+    # Download ColQwen2 model
+    model = ColQwen2.from_pretrained(
+      colpali_model_name,
+      torch_dtype=torch.bfloat16,
+      device_map="cpu"  # Download to CPU first
     )
-    sys.exit(1)
-  logging.info(
-    "Downloading OpenAI CLIP model {} from huggingface model hub".format(clip_model_name)
-  )
-  clip_model = CLIPModel.from_pretrained(clip_model_name)
-  clip_model.save_pretrained('./models/openai_clip')
-  processor = CLIPProcessor.from_pretrained(clip_model_name)
-  processor.save_pretrained('./models/openai_clip_processor')
+    processor = ColQwen2Processor.from_pretrained(colpali_model_name)
+    
+    # Save to local directory
+    cache_dir = "./models/colqwen2"
+    os.makedirs(cache_dir, exist_ok=True)
+    model.save_pretrained(cache_dir)
+    processor.save_pretrained(cache_dir)
+    
+    logging.info(f"Successfully downloaded ColQwen2 model to {cache_dir}")
+    
+  elif 'colsmol' in colpali_model_name.lower():
+    logging.info(f"Detected ColSmol model: {colpali_model_name}")
+    
+    # Download ColSmol model (same as ColPali)
+    model = ColPali.from_pretrained(
+      colpali_model_name,
+      torch_dtype=torch.bfloat16,
+      device_map="cpu"
+    )
+    processor = ColPaliProcessor.from_pretrained(colpali_model_name)
+    
+    # Save to local directory
+    cache_dir = "./models/colpali"
+    os.makedirs(cache_dir, exist_ok=True)
+    model.save_pretrained(cache_dir)
+    processor.save_pretrained(cache_dir)
+    
+    logging.info(f"Successfully downloaded ColSmol model to {cache_dir}")
+    
+  else:
+    # Default to ColPali
+    logging.info(f"Detected ColPali model: {colpali_model_name}")
+    
+    model = ColPali.from_pretrained(
+      colpali_model_name,
+      torch_dtype=torch.bfloat16,
+      device_map="cpu"
+    )
+    processor = ColPaliProcessor.from_pretrained(colpali_model_name)
+    
+    # Save to local directory
+    cache_dir = "./models/colpali"
+    os.makedirs(cache_dir, exist_ok=True)
+    model.save_pretrained(cache_dir)
+    processor.save_pretrained(cache_dir)
+    
+    logging.info(f"Successfully downloaded ColPali model to {cache_dir}")
 
-else:
-  logging.info("Downloading text model {} from huggingface model hub".format(text_model_name))
-  text_model = SentenceTransformer(text_model_name, trust_remote_code=trust_remote_code)
-  text_model.save('./models/text')
+  # Save model name for runtime loading
+  save_model_name(colpali_model_name)
 
-  logging.info("Downloading img model {} from huggingface model hub".format(clip_model_name))
-  clip_model = SentenceTransformer(clip_model_name, trust_remote_code=trust_remote_code)
-  clip_model.save('./models/clip')
+  # Save model configuration
+  config = {
+    "model_name": colpali_model_name,
+    "model_type": "colqwen2" if 'colqwen2' in colpali_model_name.lower() else "colpali",
+    "trust_remote_code": trust_remote_code
+  }
+  
+  with open("./models/config.json", 'w') as f:
+    json.dump(config, f, indent=2)
+  
+  logging.info("Model download and configuration complete!")
+
+except Exception as e:
+  logging.error(f"Fatal: Failed to download ColPali model {colpali_model_name}: {str(e)}")
+  sys.exit(1)

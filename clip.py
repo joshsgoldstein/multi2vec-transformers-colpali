@@ -2,12 +2,9 @@ import io
 import base64
 from os import path
 from abc import ABC, abstractmethod
-from typing import Union
+from typing import Union, Optional
 from PIL import Image
 from pydantic import BaseModel
-from transformers import CLIPProcessor, CLIPModel, SiglipModel, AutoTokenizer, AutoProcessor
-from sentence_transformers import SentenceTransformer
-import open_clip
 import torch
 import json
 import asyncio
@@ -16,216 +13,108 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 
 
-class ClipInput(BaseModel):
+class ColPaliInput(BaseModel):
 	texts: list = []
 	images: list = []
 
 
-class ClipResult:
+class ColPaliResult:
 	text_vectors: list = []
 	image_vectors: list = []
+	similarity_scores: Optional[list] = None
 
-	def __init__(self, text_vectors, image_vectors):
+	def __init__(self, text_vectors, image_vectors, similarity_scores=None):
 		self.text_vectors = text_vectors
 		self.image_vectors = image_vectors
+		self.similarity_scores = similarity_scores
 
 
-class ClipInferenceABS(ABC):
+class ColPaliInferenceABS(ABC):
 	"""
-	Abstract class for Clip Inference models that should be inherited from.
+	Abstract class for ColPali Inference models.
 	"""
 
 	@abstractmethod
-	def vectorize(self, payload: ClipInput) -> ClipResult:
+	def vectorize(self, payload: ColPaliInput) -> ColPaliResult:
 		...
 
 
-class ClipInferenceSentenceTransformers(ClipInferenceABS):
-	img_model: SentenceTransformer
-	text_model: SentenceTransformer
+class ColPaliInference(ColPaliInferenceABS):
+	"""
+	ColPali inference class supporting all ColPali model variants.
+	"""
+	model: Union["ColPali", "ColQwen2"]
+	processor: Union["AutoProcessor"]
 	lock: Lock
 
 	def __init__(self, cuda, cuda_core, trust_remote_code: bool):
-		self.lock = Lock()
-		device = 'cpu'
-		if cuda:
-			device = cuda_core
-
-		self.img_model = SentenceTransformer('./models/clip', device=device, trust_remote_code=trust_remote_code)
-		self.text_model = SentenceTransformer('./models/text', device=device, trust_remote_code=trust_remote_code)
-
-	def vectorize(self, payload: ClipInput) -> ClipResult:
-		"""
-		Vectorize data from Weaviate.
-
-		Parameters
-		----------
-		payload : ClipInput
-			Input to the Clip model.
-
-		Returns
-		-------
-		ClipResult
-			The result of the model for both images and text.
-		"""
-
-		text_vectors = []
-		if payload.texts:
-			try:
-				self.lock.acquire()
-				text_vectors = (
-					self.text_model
-					.encode(payload.texts, convert_to_tensor=True)
-					.tolist()
-				)
-			finally:
-				self.lock.release()
+		from colpali_engine.models import ColPali, ColQwen2, ColPaliProcessor, ColQwen2Processor
 		
-		image_vectors = []
-		if payload.images:
-			try:
-				self.lock.acquire()
-				image_files = [_parse_image(image) for image in payload.images]
-				image_vectors = (
-					self.img_model
-					.encode(image_files, convert_to_tensor=True)
-					.tolist()
-				)
-			finally:
-				self.lock.release()
-
-		return ClipResult(
-			text_vectors=text_vectors,
-			image_vectors=image_vectors,
-		)
-
-
-class ClipInferenceOpenAI:
-	clip_model: CLIPModel
-	processor: CLIPProcessor
-	lock: Lock
-
-	def __init__(self, cuda, cuda_core):
 		self.lock = Lock()
-		self.device = 'cpu'
-		if cuda:
-			self.device=cuda_core
-		self.clip_model = CLIPModel.from_pretrained('./models/openai_clip').to(self.device)
-		self.processor = CLIPProcessor.from_pretrained('./models/openai_clip_processor')
+		self.device = cuda_core if cuda else 'cpu'
 
-	def vectorize(self, payload: ClipInput) -> ClipResult:
+		# Get model name and path
+		model_name = self._get_model_name()
+		model_path = self._get_model_path()
+		
+		# Load model based on type
+		if 'colqwen2' in model_name.lower():
+			self.model = ColQwen2.from_pretrained(
+				model_path or model_name,
+				torch_dtype=torch.bfloat16 if cuda else torch.float32,
+				device_map=self.device if cuda else "cpu"
+			).eval()
+			self.processor = ColQwen2Processor.from_pretrained(model_path or model_name)
+		else:
+			self.model = ColPali.from_pretrained(
+				model_path or model_name,
+				torch_dtype=torch.bfloat16 if cuda else torch.float32,
+				device_map=self.device if cuda else "cpu"
+			).eval()
+			self.processor = ColPaliProcessor.from_pretrained(model_path or model_name)
+	
+	def _get_model_name(self) -> str:
+		"""Get model name from config or model_name file"""
+		if path.exists('./models/config.json'):
+			with open('./models/config.json', 'r') as f:
+				return json.load(f).get('model_name', 'vidore/colqwen2-v1.0')
+		elif path.exists('./models/model_name'):
+			with open('./models/model_name', 'r') as f:
+				return f.read().strip()
+		return 'vidore/colqwen2-v1.0'
+	
+	def _get_model_path(self) -> str:
+		"""Get local model path if exists"""
+		if path.exists('./models/colqwen2'):
+			return './models/colqwen2'
+		elif path.exists('./models/colpali'):
+			return './models/colpali'
+		return None
+
+	def vectorize(self, payload: ColPaliInput) -> ColPaliResult:
 		"""
-		Vectorize data from Weaviate.
+		Vectorize data for document retrieval using ColPali.
 
 		Parameters
 		----------
-		payload : ClipInput
-			Input to the Clip model.
+		payload : ColPaliInput
+			Input containing texts (queries) and images (documents).
 
 		Returns
 		-------
-		ClipResult
-			The result of the model for both images and text.
+		ColPaliResult
+			Multi-vector embeddings for both queries and documents.
 		"""
 
 		text_vectors = []
 		if payload.texts:
 			try:
 				self.lock.acquire()
-				inputs = self.processor(
-					text=payload.texts,
-					return_tensors="pt",
-					padding=True,
-				).to(self.device)
-
-				# Taken from the HuggingFace source code of the CLIPModel
-				text_outputs = self.clip_model.text_model(**inputs)
-				text_embeds = text_outputs[1]
-				text_embeds = self.clip_model.text_projection(text_embeds)
-
-				# normalized features
-				text_embeds = text_embeds / text_embeds.norm(dim=-1, keepdim=True)
-				text_vectors = text_embeds.tolist()
-			finally:
-				self.lock.release()
-
-
-		image_vectors = []
-		if payload.images:
-			try:
-				self.lock.acquire()
-				image_files = [_parse_image(image) for image in payload.images]
-				inputs = self.processor(
-					images=image_files,
-					return_tensors="pt",
-					padding=True,
-				).to(self.device)
-
-				# Taken from the HuggingFace source code of the CLIPModel
-				vision_outputs = self.clip_model.vision_model(**inputs)
-				image_embeds = vision_outputs[1]
-				image_embeds = self.clip_model.visual_projection(image_embeds)
-
-				# normalized features
-				image_embeds = image_embeds / image_embeds.norm(dim=-1, keepdim=True)
-				image_vectors = image_embeds.tolist()
-			finally:
-				self.lock.release()
-
-		return ClipResult(
-			text_vectors=text_vectors,
-			image_vectors=image_vectors,
-		)
-
-
-class ClipInferenceOpenCLIP:
-	lock: Lock
-
-	def __init__(self, cuda, cuda_core):
-		self.lock = Lock()
-		self.device = 'cpu'
-		if cuda:
-			self.device=cuda_core
-
-		cache_dir = './models/openclip'
-		with open(path.join(cache_dir, "config.json")) as user_file:
-			config = json.load(user_file)
-
-		model_name = config['model_name']
-		pretrained = config['pretrained']
-
-		model, _, preprocess = open_clip.create_model_and_transforms(model_name, pretrained=pretrained, cache_dir=cache_dir, device=self.device)
-		if cuda:
-			model = model.to(device=self.device)
-
-		self.clip_model = model
-		self.preprocess = preprocess
-		self.tokenizer = open_clip.get_tokenizer(model_name)
-
-	def vectorize(self, payload: ClipInput) -> ClipResult:
-		"""
-		Vectorize data from Weaviate.
-
-		Parameters
-		----------
-		payload : ClipInput
-			Input to the Clip model.
-
-		Returns
-		-------
-		ClipResult
-			The result of the model for both images and text.
-		"""
-
-		text_vectors = []
-		if payload.texts:
-			try:
-				self.lock.acquire()
-				with torch.no_grad(), torch.cuda.amp.autocast():
-					text = self.tokenizer(payload.texts).to(self.device)
-					text_features = self.clip_model.encode_text(text).to(self.device)
-					text_features /= text_features.norm(dim=-1, keepdim=True)
-				text_vectors = text_features.tolist()
+				with torch.no_grad():
+					# Process text queries using ColPali's method
+					batch_queries = self.processor.process_queries(payload.texts).to(self.device)
+					query_embeddings = self.model(**batch_queries)
+					text_vectors = query_embeddings.cpu().tolist()
 			finally:
 				self.lock.release()
 
@@ -233,114 +122,72 @@ class ClipInferenceOpenCLIP:
 		if payload.images:
 			try:
 				self.lock.acquire()
-				image_files = [self.preprocess_image(image) for image in payload.images]
-				image_vectors = [self.vectorize_image(image) for image in image_files]
+				with torch.no_grad():
+					# Parse and process images using ColPali's method
+					image_files = [_parse_image(image) for image in payload.images]
+					batch_images = self.processor.process_images(image_files).to(self.device)
+					image_embeddings = self.model(**batch_images)
+					image_vectors = image_embeddings.cpu().tolist()
 			finally:
 				self.lock.release()
 
-		return ClipResult(
+		# Calculate similarity scores if both texts and images are provided
+		similarity_scores = None
+		if payload.texts and payload.images and text_vectors and image_vectors:
+			try:
+				# Convert back to tensors for scoring
+				query_embeds = torch.tensor(text_vectors).to(self.device)
+				doc_embeds = torch.tensor(image_vectors).to(self.device)
+				
+				# Use ColPali's score_multi_vector method
+				scores = self.processor.score_multi_vector(query_embeds, doc_embeds)
+				similarity_scores = scores.cpu().tolist()
+			except Exception as e:
+				# Fallback - no scoring if there's an issue
+				print(f"Warning: Could not calculate similarity scores: {e}")
+				similarity_scores = None
+
+		return ColPaliResult(
 			text_vectors=text_vectors,
 			image_vectors=image_vectors,
-		)
-
-	def preprocess_image(self, base64_encoded_image_string):
-		image_bytes = base64.b64decode(base64_encoded_image_string)
-		img = Image.open(io.BytesIO(image_bytes))
-		return self.preprocess(img).unsqueeze(0).to(device=self.device)
-
-	def vectorize_image(self, image):
-		with torch.no_grad(), torch.cuda.amp.autocast():
-			image_features = self.clip_model.encode_image(image).to(self.device)
-			image_features /= image_features.norm(dim=-1, keepdim=True)
-
-		return image_features.tolist()[0]
-
-
-class ClipInferenceSigCLIP:
-	lock: Lock
-
-	def __init__(self, cuda, cuda_core, trust_remote_code: bool):
-		self.lock = Lock()
-		self.device = 'cpu'
-		if cuda:
-			self.device=cuda_core
-
-		cache_dir = './models/siglip'
-		with open('./models/model_name', 'r') as f:
-			model_name = f.read()
-			self.model_name = model_name
-
-		self.model: SiglipModel = SiglipModel.from_pretrained(cache_dir)
-		self.processor = AutoProcessor.from_pretrained(self.model_name, cache_dir=cache_dir, trust_remote_code=trust_remote_code)
-
-	def vectorize(self, payload: ClipInput) -> ClipResult:
-		"""
-		Vectorize data from Weaviate.
-
-		Parameters
-		----------
-		payload : ClipInput
-			Input to the Clip model.
-
-		Returns
-		-------
-		ClipResult
-			The result of the model for both images and text.
-		"""
-
-		text_vectors = []
-		if payload.texts:
-			with self.lock, torch.no_grad():
-				inputs = self.processor(text=payload.texts, return_tensors="pt", padding=True, truncation=True).to(self.device)
-				text_vectors = self.model.get_text_features(**inputs).to(self.device).tolist()
-
-		image_vectors = []
-		if payload.images:
-			with self.lock, torch.no_grad():
-				image_files = [_parse_image(image) for image in payload.images]
-				for img in image_files:
-					inputs = self.processor(images=[img], return_tensors="pt").to(self.device)
-					image_vectors.append(self.model.get_image_features(**inputs).to(self.device).tolist()[0])
-
-		return ClipResult(
-			text_vectors=text_vectors,
-			image_vectors=image_vectors,
+			similarity_scores=similarity_scores
 		)
 
 
-class Clip:
+class ColPali:
+	"""
+	Main ColPali class for document retrieval inference.
+	"""
 
-	clip: Union[ClipInferenceOpenAI, ClipInferenceSentenceTransformers, ClipInferenceOpenCLIP]
+	colpali: ColPaliInference
 	executor: ThreadPoolExecutor
 
 	def __init__(self, cuda, cuda_core, trust_remote_code: bool):
 		self.executor = ThreadPoolExecutor()
+		self.colpali = ColPaliInference(cuda, cuda_core, trust_remote_code)
 
-		if path.exists('./models/openai_clip'):
-			self.clip = ClipInferenceOpenAI(cuda, cuda_core)
-		elif path.exists('./models/openclip'):
-			self.clip = ClipInferenceOpenCLIP(cuda, cuda_core)
-		elif path.exists('./models/siglip'):
-			self.clip = ClipInferenceSigCLIP(cuda, cuda_core, trust_remote_code)
-		else:
-			self.clip = ClipInferenceSentenceTransformers(cuda, cuda_core, trust_remote_code)
-
-	async def vectorize(self, payload: ClipInput):
+	async def vectorize(self, payload: ColPaliInput):
 		"""
-		Vectorize data from Weaviate.
+		Vectorize data for document retrieval using ColPali.
 
 		Parameters
 		----------
-		payload : ClipInput
-			Input to the Clip model.
+		payload : ColPaliInput
+			Input containing texts (queries) and images (documents).
 
 		Returns
 		-------
-		ClipResult
-			The result of the model for both images and text.
+		ColPaliResult
+			Multi-vector embeddings and similarity scores.
 		"""
 
-		return await asyncio.wrap_future(self.executor.submit(self.clip.vectorize, payload))
+		return await asyncio.wrap_future(self.executor.submit(self.colpali.vectorize, payload))
+
+
+# Legacy alias for backward compatibility
+Clip = ColPali
+ClipInput = ColPaliInput
+ClipResult = ColPaliResult
 
 
 # _parse_image decodes the base64 and parses the image bytes into a

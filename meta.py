@@ -1,34 +1,79 @@
 import json
 from os import path
-from transformers import CLIPConfig
 from transformers import AutoConfig
 
 class Meta:
 
   def __init__(self):
-    if path.exists('./models/openai_clip'):
-      # OpenAI CLIP Models
-      self._config = CLIPConfig.from_pretrained('./models/openai_clip').to_dict()
-    elif path.exists('./models/openclip'):
-      # OpenCLIP Models
-      with open(path.join('./models/openclip', "config.json")) as config_file:
-        self._config = json.load(config_file)
-    elif path.exists('./models/siglip'):
-      # SigLip Models
-      with open(path.join('./models/siglip', "config.json")) as config_file:
-        self._config = json.load(config_file)
-    else:
-      # Non OpenAI CLIP Models
+    try:
+      if path.exists('./models/config.json'):
+        # Load saved config from download.py
+        with open('./models/config.json', 'r') as f:
+          base_config = json.load(f)
+          
+        self._config = {
+          "model_name": base_config.get("model_name", "unknown"),
+          "model_type": base_config.get("model_type", "colpali"),
+          "trust_remote_code": base_config.get("trust_remote_code", False),
+          "description": "ColPali document retrieval model",
+          "capabilities": [
+            "multi-vector embeddings",
+            "document understanding", 
+            "visual-textual layout analysis",
+            "MaxSim similarity scoring"
+          ]
+        }
+        
+        # Try to load model config details
+        if path.exists('./models/colqwen2/config.json'):
+          with open('./models/colqwen2/config.json', 'r') as f:
+            model_config = json.load(f)
+            self._config['model_config'] = model_config
+        elif path.exists('./models/colpali/config.json'):
+          with open('./models/colpali/config.json', 'r') as f:
+            model_config = json.load(f)
+            self._config['model_config'] = model_config
+            
+      elif path.exists('./models/model_name'):
+        # Fallback: load from model_name file
+        with open('./models/model_name', 'r') as f:
+          model_name = f.read().strip()
+          
+        self._config = {
+          "model_name": model_name,
+          "model_type": "colqwen2" if 'colqwen2' in model_name.lower() else "colpali",
+          "description": "ColPali document retrieval model",
+          "capabilities": [
+            "multi-vector embeddings",
+            "document understanding",
+            "visual-textual layout analysis", 
+            "MaxSim similarity scoring"
+          ]
+        }
+        
+      else:
+        # Default config
+        self._config = {
+          "model_name": "vidore/colqwen2-v1.0",
+          "model_type": "colqwen2", 
+          "description": "ColPali document retrieval model (default)",
+          "capabilities": [
+            "multi-vector embeddings",
+            "document understanding",
+            "visual-textual layout analysis",
+            "MaxSim similarity scoring"
+          ]
+        }
+        
+    except Exception as e:
+      # Error fallback
       self._config = {
-        'clip_model':  CLIPConfig.from_pretrained('./models').to_dict(),
+        "error": f"Failed to load model configuration: {str(e)}",
+        "model_type": "colpali",
+        "description": "ColPali document retrieval model (error state)"
       }
-      try:
-        # try as if it was a regular hf model
-        self._config['text_model'] = AutoConfig.from_pretrained('./models/text').to_dict()
-      except (RuntimeError, TypeError, NameError, Exception, EnvironmentError):
-        # now try as if it's a ST CLIP model
-        self._config['text_model'] = AutoConfig.from_pretrained('./models/text/0_CLIPModel').to_dict()
     
+    # Ensure serializable
     self._config = json.loads(json.dumps(self._config, default=str))
 
   async def get(self):
