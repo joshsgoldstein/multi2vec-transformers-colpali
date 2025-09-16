@@ -116,10 +116,15 @@ class ColPaliInference(ColPaliInferenceABS):
 					# Process text queries using ColPali's method
 					batch_queries = self.processor.process_queries(payload.texts).to(self.model.device)
 					query_embeddings = self.model(**batch_queries)
-					# Convert embeddings properly - return multi-vectors for each input text
-					for embedding in query_embeddings:
-						patches = embedding.detach().cpu().to(dtype=torch.float32).tolist()
-						text_vectors.append(patches)  # Each text gets its own multi-vector patches
+					# For single text input, return patches directly (2D array)
+					if len(payload.texts) == 1:
+						patches = query_embeddings[0].detach().cpu().to(dtype=torch.float32).tolist()
+						text_vectors = patches  # Direct assignment for single input
+					else:
+						# For multiple texts, return array of multi-vectors
+						for embedding in query_embeddings:
+							patches = embedding.detach().cpu().to(dtype=torch.float32).tolist()
+							text_vectors.append(patches)
 			finally:
 				self.lock.release()
 
@@ -132,10 +137,15 @@ class ColPaliInference(ColPaliInferenceABS):
 					image_files = [_parse_image(image) for image in payload.images]
 					batch_images = self.processor.process_images(image_files).to(self.model.device)
 					image_embeddings = self.model(**batch_images)
-					# Convert embeddings properly - return multi-vectors for each input image
-					for embedding in image_embeddings:
-						patches = embedding.detach().cpu().to(dtype=torch.float32).tolist()
-						image_vectors.append(patches)  # Each image gets its own multi-vector patches
+					# For single image input, return patches directly (2D array)
+					if len(payload.images) == 1:
+						patches = image_embeddings[0].detach().cpu().to(dtype=torch.float32).tolist()
+						image_vectors = patches  # Direct assignment for single input
+					else:
+						# For multiple images, return array of multi-vectors
+						for embedding in image_embeddings:
+							patches = embedding.detach().cpu().to(dtype=torch.float32).tolist()
+							image_vectors.append(patches)
 			finally:
 				self.lock.release()
 
