@@ -15,7 +15,7 @@ class Meta:
           "model_name": base_config.get("model_name", "unknown"),
           "model_type": base_config.get("model_type", "colpali"),
           "trust_remote_code": base_config.get("trust_remote_code", False),
-          "description": "ColPali document retrieval model",
+          "description": "ColQwen2 document retrieval model using transformers",
           "capabilities": [
             "multi-vector embeddings",
             "document understanding", 
@@ -42,7 +42,7 @@ class Meta:
         self._config = {
           "model_name": model_name,
           "model_type": "colqwen2" if 'colqwen2' in model_name.lower() else "colpali",
-          "description": "ColPali document retrieval model",
+          "description": "ColQwen2 document retrieval model using transformers",
           "capabilities": [
             "multi-vector embeddings",
             "document understanding",
@@ -54,9 +54,9 @@ class Meta:
       else:
         # Default config
         self._config = {
-          "model_name": "vidore/colqwen2-v1.0",
+          "model_name": "vidore/colqwen2-v1.0-hf",
           "model_type": "colqwen2", 
-          "description": "ColPali document retrieval model (default)",
+          "description": "ColQwen2 document retrieval model using transformers (default)",
           "capabilities": [
             "multi-vector embeddings",
             "document understanding",
@@ -70,7 +70,7 @@ class Meta:
       self._config = {
         "error": f"Failed to load model configuration: {str(e)}",
         "model_type": "colpali",
-        "description": "ColPali document retrieval model (error state)"
+        "description": "ColQwen2 document retrieval model using transformers (error state)"
       }
     
     # Ensure serializable

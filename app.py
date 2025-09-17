@@ -2,19 +2,19 @@ import os
 from logging import getLogger
 from fastapi import FastAPI, Response, status
 from contextlib import asynccontextmanager
-from clip import ColPali, ColPaliInput
+from colqwen2 import ColQwen2, ColQwen2Input
 from meta import Meta
 
 
 
-colpali : ColPali
+colqwen2 : ColQwen2
 meta_config : Meta
 logger = getLogger('uvicorn')
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-	global colpali
+	global colqwen2
 	global meta_config
 
 	def get_trust_remote_code() -> bool:
@@ -39,9 +39,9 @@ async def lifespan(app: FastAPI):
 	else:
 		logger.info("Running on CPU")
 
-	colpali = ColPali(cuda_support, cuda_core, trust_remote_code)
+	colqwen2 = ColQwen2(cuda_support, cuda_core, trust_remote_code)
 	meta_config = Meta()
-	logger.info("ColPali model initialization complete")
+	logger.info("ColQwen2 model initialization complete")
 	yield
 
 app = FastAPI(lifespan=lifespan)
@@ -58,11 +58,11 @@ async def meta():
 
 
 @app.post("/vectorize")
-async def vectorize_documents(payload: ColPaliInput, response: Response):
+async def vectorize_documents(payload: ColQwen2Input, response: Response):
 	try:
-		result = await colpali.vectorize(payload)
+		result = await colqwen2.vectorize(payload)
 		
-		# ColPali response with multi-vector embeddings and similarity scores
+		# ColQwen2 response with multi-vector embeddings and similarity scores
 		response_data = {
 			"textVectors": result.text_vectors,
 			"imageVectors": result.image_vectors
@@ -84,10 +84,10 @@ async def vectorize_documents(payload: ColPaliInput, response: Response):
 
 # Legacy endpoint alias for backward compatibility
 @app.post("/vectorize-clip")
-async def vectorize_clip_legacy(payload: ColPaliInput, response: Response):
+async def vectorize_clip_legacy(payload: ColQwen2Input, response: Response):
 	"""Legacy CLIP-style endpoint that returns single vectors (mean pooled)"""
 	try:
-		result = await colpali.vectorize(payload)
+		result = await colqwen2.vectorize(payload)
 		
 		# Convert multi-vector to single vector by mean pooling for backward compatibility
 		single_text_vectors = []
@@ -123,7 +123,7 @@ async def vectorize_clip_legacy(payload: ColPaliInput, response: Response):
 		
 	except Exception as e:
 		logger.exception(
-            'Something went wrong while processing legacy CLIP vectorization.'
+            'Something went wrong while processing legacy ColQwen2 vectorization.'
         )
 		response.status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
 		return {"error": str(e)}
